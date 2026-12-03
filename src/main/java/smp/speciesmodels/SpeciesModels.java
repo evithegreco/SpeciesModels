@@ -1,0 +1,97 @@
+package smp.speciesmodels;
+
+import kr.toxicity.model.api.BetterModel;
+import kr.toxicity.model.api.animation.AnimationModifier;
+import kr.toxicity.model.api.bukkit.platform.BukkitAdapter;
+import kr.toxicity.model.api.tracker.EntityTracker;
+import org.bukkit.Color;
+import org.bukkit.GameMode;
+import org.bukkit.Location;
+import org.bukkit.Particle;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.plugin.java.JavaPlugin;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Species is read from scoreboard tags (/tag <player> add sp_cat ...), which the
+ * SpeciesSMP-Effects datapack already sets for the three named players.
+ * NOTE: written against the BetterModel API as documented; compile and test on your server.
+ */
+public final class SpeciesModels extends JavaPlugin implements Listener {
+
+    /** tag -> BetterModel model name (file name in plugins/BetterModel/models without .bbmodel) */
+    private static final Map<String, String> MODELS = new LinkedHashMap<>();
+    static {
+        MODELS.put("sp_cat", "sp_cat");
+        MODELS.put("sp_polar_bear", "sp_polar_bear");
+        MODELS.put("sp_turtle", "sp_turtle");
+    }
+
+    private record Active(String model, EntityTracker tracker) {}
+    private final Map<UUID, Active> active = new ConcurrentHashMap<>();
+
+    @Override public void onEnable() {
+        getServer().getPluginManager().registerEvents(this, this);
+        getServer().getScheduler().runTaskTimer(this, this::sync, 40L, 20L);
+        getServer().getScheduler().runTaskTimer(this, this::enderParticles, 40L, 4L);
+    }
+
+    @Override public void onDisable() {
+        active.values().forEach(a -> close(a.tracker()));
+        active.clear();
+    }
+
+    private void sync() {
+        for (Player p : getServer().getOnlinePlayers()) {
+            String want = null;
+            for (var e : MODELS.entrySet()) {
+                if (p.getScoreboardTags().contains(e.getKey())) { want = e.getValue(); break; }
+            }
+            Active cur = active.get(p.getUniqueId());
+            if (cur != null && cur.model().equals(want)) continue;
+            if (cur != null) { close(cur.tracker()); active.remove(p.getUniqueId()); }
+            if (want == null) continue;
+            try {
+                EntityTracker t = BetterModel.model(want)
+                        .map(r -> r.getOrCreate(BukkitAdapter.adapt(p)))
+                        .orElse(null);
+                if (t == null) { getLogger().warning("Model not loaded: " + want + " (run /bettermodel reload)"); continue; }
+                if (want.equals("sp_cat")) t.animate("idle", AnimationModifier.DEFAULT);
+                active.put(p.getUniqueId(), new Active(want, t));
+            } catch (Throwable ex) {
+                getLogger().warning("Could not attach " + want + " to " + p.getName() + ": " + ex);
+            }
+        }
+    }
+
+    private void close(EntityTracker t) {
+        try { t.close(); } catch (Throwable ignored) {}
+    }
+
+    private void enderParticles() {
+        for (Player p : getServer().getOnlinePlayers()) {
+            if (!p.getScoreboardTags().contains("sp_enderman") || p.getGameMode() == GameMode.SPECTATOR) continue;
+            Location l = p.getLocation().add(0, 1, 0);
+            p.getWorld().spawnParticle(Particle.PORTAL, l, 4, 0.35, 0.8, 0.35, 0.4);
+            p.getWorld().spawnParticle(Particle.DUST, l, 2, 0.35, 0.8, 0.35, 0,
+                    new Particle.DustOptions(Color.fromRGB(153, 26, 242), 1.0f));
+        }
+    }
+
+    private void reset(Player p) {
+        Active a = active.remove(p.getUniqueId());
+        if (a != null) close(a.tracker());
+    }
+    @EventHandler public void onQuit(PlayerQuitEvent e) { reset(e.getPlayer()); }
+    @EventHandler public void onRespawn(PlayerRespawnEvent e) { reset(e.getPlayer()); }
+    @EventHandler public void onWorld(PlayerChangedWorldEvent e) { reset(e.getPlayer()); }
+}

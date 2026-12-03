@@ -1,0 +1,6 @@
+name: SpeciesModels
+version: 1.0.0
+main: smp.speciesmodels.SpeciesModels
+api-version: "26.3"
+depend: [BetterModel]
+description: Attaches BetterModel species models to players based on sp_* scoreboard tags.
