@@ -11,6 +11,7 @@ import org.bukkit.Particle;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.PlayerDeathEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
@@ -24,7 +25,9 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * Species is read from scoreboard tags (/tag <player> add sp_cat ...), which the
  * SpeciesSMP-Effects datapack already sets for the three named players.
- * NOTE: written against the BetterModel API as documented; compile and test on your server.
+ *
+ * Every second we re-attach the model, so it comes back after death, respawn,
+ * dimension change, etc. (BetterModel removes it in those cases).
  */
 public final class SpeciesModels extends JavaPlugin implements Listener {
 
@@ -51,25 +54,43 @@ public final class SpeciesModels extends JavaPlugin implements Listener {
     }
 
     private void sync() {
-        for (Player p : getServer().getOnlinePlayers()) {
-            String want = null;
-            for (var e : MODELS.entrySet()) {
-                if (p.getScoreboardTags().contains(e.getKey())) { want = e.getValue(); break; }
+        for (Player p : getServer().getOnlinePlayers()) syncPlayer(p);
+    }
+
+    private void syncPlayer(Player p) {
+        if (!p.isOnline() || p.isDead()) return;
+
+        String want = null;
+        for (var e : MODELS.entrySet()) {
+            if (p.getScoreboardTags().contains(e.getKey())) { want = e.getValue(); break; }
+        }
+
+        Active cur = active.get(p.getUniqueId());
+
+        // Tag removed or species changed: drop the old model.
+        if (cur != null && !cur.model().equals(want)) {
+            close(cur.tracker());
+            active.remove(p.getUniqueId());
+            cur = null;
+        }
+        if (want == null) return;
+
+        try {
+            // getOrCreate returns the existing tracker if the model is still
+            // attached, and makes a new one if BetterModel dropped it.
+            final String model = want;
+            EntityTracker t = BetterModel.model(model)
+                    .map(r -> r.getOrCreate(BukkitAdapter.adapt(p)))
+                    .orElse(null);
+            if (t == null) {
+                getLogger().warning("Model not loaded: " + model + " (run /bettermodel reload)");
+                return;
             }
-            Active cur = active.get(p.getUniqueId());
-            if (cur != null && cur.model().equals(want)) continue;
-            if (cur != null) { close(cur.tracker()); active.remove(p.getUniqueId()); }
-            if (want == null) continue;
-            try {
-                EntityTracker t = BetterModel.model(want)
-                        .map(r -> r.getOrCreate(BukkitAdapter.adapt(p)))
-                        .orElse(null);
-                if (t == null) { getLogger().warning("Model not loaded: " + want + " (run /bettermodel reload)"); continue; }
-                if (want.equals("sp_cat")) t.animate("idle", AnimationModifier.DEFAULT);
-                active.put(p.getUniqueId(), new Active(want, t));
-            } catch (Throwable ex) {
-                getLogger().warning("Could not attach " + want + " to " + p.getName() + ": " + ex);
-            }
+            boolean isNew = cur == null || cur.tracker() != t;
+            if (isNew && model.equals("sp_cat")) t.animate("idle", AnimationModifier.DEFAULT);
+            active.put(p.getUniqueId(), new Active(model, t));
+        } catch (Throwable ex) {
+            getLogger().warning("Could not attach " + want + " to " + p.getName() + ": " + ex);
         }
     }
 
@@ -91,7 +112,13 @@ public final class SpeciesModels extends JavaPlugin implements Listener {
         Active a = active.remove(p.getUniqueId());
         if (a != null) close(a.tracker());
     }
+
+    private void resyncSoon(Player p) {
+        getServer().getScheduler().runTaskLater(this, () -> syncPlayer(p), 10L);
+    }
+
     @EventHandler public void onQuit(PlayerQuitEvent e) { reset(e.getPlayer()); }
-    @EventHandler public void onRespawn(PlayerRespawnEvent e) { reset(e.getPlayer()); }
-    @EventHandler public void onWorld(PlayerChangedWorldEvent e) { reset(e.getPlayer()); }
+    @EventHandler public void onDeath(PlayerDeathEvent e) { reset(e.getEntity()); }
+    @EventHandler public void onRespawn(PlayerRespawnEvent e) { reset(e.getPlayer()); resyncSoon(e.getPlayer()); }
+    @EventHandler public void onWorld(PlayerChangedWorldEvent e) { reset(e.getPlayer()); resyncSoon(e.getPlayer()); }
 }
